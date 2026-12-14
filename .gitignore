@@ -1,0 +1,22 @@
+# Environment variables
+.env
+.env.*
+
+# Python cache & compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+
+# Specific custom files or folders
+secrets.py
+temp_uploads/
