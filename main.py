@@ -130,18 +130,19 @@ def get_session_factory():
     return sessionmaker(bind=get_engine(), expire_on_commit=False)
 
 
-def get_r2_client():
-    account_id = os.getenv("R2_ACCOUNT_ID")
-    access_key = os.getenv("R2_ACCESS_KEY_ID")
-    secret_key = os.getenv("R2_SECRET_ACCESS_KEY")
-    if not all((account_id, access_key, secret_key, os.getenv("R2_BUCKET_NAME"))):
+def get_storage_client():
+    endpoint_url = os.getenv("B2_ENDPOINT_URL")
+    region = os.getenv("B2_REGION")
+    access_key = os.getenv("B2_KEY_ID")
+    secret_key = os.getenv("B2_APPLICATION_KEY")
+    if not all((endpoint_url, region, access_key, secret_key, os.getenv("B2_BUCKET_NAME"))):
         raise HTTPException(status_code=503, detail="Private document storage is not configured.")
     return boto3.client(
         "s3",
-        endpoint_url=f"https://{account_id}.r2.cloudflarestorage.com",
+        endpoint_url=endpoint_url,
         aws_access_key_id=access_key,
         aws_secret_access_key=secret_key,
-        region_name="auto",
+        region_name=region,
         config=Config(signature_version="s3v4"),
     )
 
@@ -166,8 +167,8 @@ def presign_upload(request: UploadRequest) -> dict[str, str]:
     if not content_types:
         raise HTTPException(status_code=415, detail="This document type is not supported.")
 
-    client = get_r2_client()
-    bucket = os.environ["R2_BUCKET_NAME"]
+    client = get_storage_client()
+    bucket = os.environ["B2_BUCKET_NAME"]
     content_type = content_types[0]
     object_key = f"inquiries/{uuid.uuid4().hex}.{extension}"
     try:
@@ -192,8 +193,8 @@ def verify_uploaded_files(object_keys: list[str]) -> None:
     if not object_keys:
         return
 
-    client = get_r2_client()
-    bucket = os.environ["R2_BUCKET_NAME"]
+    client = get_storage_client()
+    bucket = os.environ["B2_BUCKET_NAME"]
     for key in object_keys:
         match = re.fullmatch(r"inquiries/([a-f0-9]{32})\.([a-z0-9]+)", key)
         if not match or match.group(2) not in FILE_TYPES:
