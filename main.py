@@ -9,6 +9,7 @@ from typing import Any
 
 import boto3
 import httpx
+from dotenv import load_dotenv
 from botocore.config import Config
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,6 +18,8 @@ from sqlalchemy import DateTime, JSON, String, Uuid, create_engine, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+load_dotenv()
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_FILES_PER_INQUIRY = 5
