@@ -146,7 +146,6 @@ def get_storage_client():
         config=Config(signature_version="s3v4"),
     )
 
-
 @app.get("/health")
 def health() -> dict[str, str]:
     try:
