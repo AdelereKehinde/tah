@@ -273,6 +273,7 @@ def render_owner_email(
     data: dict[str, str],
     documents: list[DocumentEntry],
     link_ttl_seconds: int,
+    gallery_url: str | None = None,
 ) -> tuple[str, str]:
     contact, company = data.get("name", ""), data.get("company", "")
     project, email = data.get("project", ""), data.get("email", "")
@@ -288,6 +289,7 @@ def render_owner_email(
         + _reference_badge(inquiry_id)
         + _detail_rows(items)
         + _documents_section(documents, link_ttl_seconds)
+        + (_button(f"Review project gallery ({len(documents)})", gallery_url) if gallery_url else "")
         + _button(f"Reply to {contact}", mailto)
         + '<div style="height:24px;"></div>'
     )
@@ -310,6 +312,8 @@ def render_owner_email(
                 lines.append(f"- {document.filename} ({size}) - attached")
             else:
                 lines.append(f"- {document.filename} ({size}) - download (expires in {days}d): {document.url}")
+    if gallery_url:
+        lines += ["", f"Review project gallery: {gallery_url}"]
     lines += ["", f"Inquiry reference: {inquiry_id}"]
     return html, "\n".join(lines)
 

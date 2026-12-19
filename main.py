@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import logging
 import os
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from functools import lru_cache
+from html import escape
 from typing import Any
 
 import boto3
@@ -16,6 +19,7 @@ from botocore.config import Config
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import (
     DateTime,
@@ -254,6 +258,40 @@ def download_link_ttl() -> int:
 
 
 # ---------------------------------------------------------------------------
+# Signed gallery links (the "Review project gallery" button in the owner email)
+# ---------------------------------------------------------------------------
+
+GALLERY_FILE_URL_SECONDS = 3600  # image/document URLs inside the gallery page
+
+
+def gallery_secret() -> str | None:
+    return os.getenv("GALLERY_SECRET") or os.getenv("ADMIN_TOKEN")
+
+
+def gallery_link_seconds() -> int:
+    try:
+        days = int(os.getenv("GALLERY_LINK_DAYS", "30"))
+    except ValueError:
+        days = 30
+    return max(1, min(days, 365)) * 86400
+
+
+def gallery_signature(inquiry_id: str, expires: int) -> str:
+    secret = (gallery_secret() or "").encode()
+    return hmac.new(secret, f"{inquiry_id}.{expires}".encode(), hashlib.sha256).hexdigest()
+
+
+def build_gallery_url(inquiry: Inquiry) -> str | None:
+    """Return a signed gallery link, or None when it is not configured or there are no files."""
+    base = (os.getenv("PUBLIC_API_URL") or "").strip().rstrip("/")
+    if not base or not gallery_secret() or not inquiry.files:
+        return None
+    expires = int(time.time()) + gallery_link_seconds()
+    inquiry_id = str(inquiry.id)
+    return f"{base}/gallery/{inquiry_id}?exp={expires}&sig={gallery_signature(inquiry_id, expires)}"
+
+
+# ---------------------------------------------------------------------------
 # Health and uploads
 # ---------------------------------------------------------------------------
 
@@ -430,6 +468,7 @@ def send_owner_notification(inquiry: Inquiry) -> None:
         data=inquiry.submitted_data,
         documents=documents,
         link_ttl_seconds=download_link_ttl(),
+        gallery_url=build_gallery_url(inquiry),
     )
     send_resend_email(
         recipient,
@@ -556,3 +595,93 @@ def retry_notifications(x_admin_token: str | None = Header(default=None)) -> dic
             except NotificationError:
                 failed += 1
     return {"delivered": delivered, "failed": failed}
+
+
+# ---------------------------------------------------------------------------
+# Private project gallery (opened from the owner email)
+# ---------------------------------------------------------------------------
+
+def _file_url(client: Any, bucket: str, record: InquiryFile, as_download: bool) -> str:
+    params: dict[str, str] = {"Bucket": bucket, "Key": record.object_key}
+    if as_download:
+        safe_name = re.sub(r'["\\\r\n]', "", record.original_filename).encode("ascii", "replace").decode()
+        params["ResponseContentDisposition"] = f'attachment; filename="{safe_name}"'
+    return client.generate_presigned_url("get_object", Params=params, ExpiresIn=GALLERY_FILE_URL_SECONDS)
+
+
+def _size_label(size: int) -> str:
+    return f"{size / 1024:.0f} KB" if size < 1024**2 else f"{size / 1024**2:.1f} MB"
+
+
+def render_gallery(inquiry: Inquiry, client: Any, bucket: str) -> str:
+    images = [f for f in inquiry.files if f.content_type in IMAGE_CONTENT_TYPES]
+    documents = [f for f in inquiry.files if f.content_type not in IMAGE_CONTENT_TYPES]
+
+    image_cards = "".join(
+        f'<figure><a href="{escape(_file_url(client, bucket, f, False))}" target="_blank" rel="noopener">'
+        f'<img src="{escape(_file_url(client, bucket, f, False))}" alt="{escape(f.original_filename)}" loading="lazy"></a>'
+        f"<figcaption><span>{escape(f.original_filename)}</span>"
+        f'<a href="{escape(_file_url(client, bucket, f, True))}">Download</a></figcaption></figure>'
+        for f in images
+    )
+    document_rows = "".join(
+        f"<li><span>{escape(f.original_filename)} <small>{_size_label(f.size_bytes)}</small></span>"
+        f'<a href="{escape(_file_url(client, bucket, f, True))}">Download</a></li>'
+        for f in documents
+    )
+    images_html = f'<h2>Images ({len(images)})</h2><div class="grid">{image_cards}</div>' if images else ""
+    documents_html = f"<h2>Documents ({len(documents)})</h2><ul>{document_rows}</ul>" if documents else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Project gallery - {escape(inquiry.project_name)}</title>
+<style>
+*{{box-sizing:border-box}}body{{margin:0;background:#111;color:#e5e3dc;font-family:Inter,Arial,sans-serif;line-height:1.6}}
+.wrap{{max-width:1100px;margin:0 auto;padding:48px 24px}}
+.eyebrow{{color:#b7a17a;font-size:11px;font-weight:700;letter-spacing:.2em;text-transform:uppercase}}
+h1{{font:400 38px Georgia,serif;margin:10px 0 6px;color:#fff}}
+.meta{{color:#a0a0a0;font-size:13px;margin:0 0 6px}}.ref{{font-family:Consolas,monospace;color:#d0be9c;font-size:12px}}
+h2{{color:#b7a17a;font-size:11px;letter-spacing:.2em;text-transform:uppercase;margin:42px 0 16px}}
+.grid{{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}}
+figure{{margin:0;background:#1a1a1a;border:1px solid #343434}}
+figure img{{display:block;width:100%;height:220px;object-fit:cover}}
+figcaption{{display:flex;justify-content:space-between;gap:10px;padding:10px 12px;font-size:12px}}
+figcaption span{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+a{{color:#d0be9c}}ul{{list-style:none;padding:0;margin:0;border-top:1px solid #343434}}
+li{{display:flex;justify-content:space-between;gap:12px;padding:14px 0;border-bottom:1px solid #343434;font-size:14px}}
+small{{color:#a0a0a0}}.note{{margin-top:48px;color:#777;font-size:11px}}
+</style></head><body><div class="wrap">
+<div class="eyebrow">Project gallery</div>
+<h1>{escape(inquiry.project_name)}</h1>
+<p class="meta">{escape(inquiry.contact_name)} &middot; {escape(inquiry.company)} &middot; {escape(inquiry.email)}</p>
+<p class="ref">Reference {escape(str(inquiry.id))}</p>
+{images_html}{documents_html}
+<p class="note">File links on this page expire after one hour. Reload the page to refresh them.</p>
+</div></body></html>"""
+
+
+@app.get("/gallery/{inquiry_id}", response_class=HTMLResponse)
+def view_gallery(inquiry_id: uuid.UUID, exp: int, sig: str) -> HTMLResponse:
+    """Signed, expiring page showing the files a client uploaded with an inquiry."""
+    if not gallery_secret():
+        raise HTTPException(status_code=503, detail="Gallery is not configured.")
+    expected = gallery_signature(str(inquiry_id), exp)
+    if exp < time.time() or not hmac.compare_digest(sig.encode(), expected.encode()):
+        raise HTTPException(status_code=403, detail="This gallery link is invalid or has expired.")
+
+    with get_session_factory()() as session:
+        inquiry = session.get(Inquiry, inquiry_id)
+        if inquiry is None:
+            raise HTTPException(status_code=404, detail="Inquiry not found.")
+        page = render_gallery(inquiry, get_storage_client(), storage_bucket())
+
+    return HTMLResponse(
+        page,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
